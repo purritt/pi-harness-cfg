@@ -1,0 +1,13 @@
+node_modules/
+__pycache__/
+.env
+.env.*
+*.log
+*.jsonl
+auth.json
+models-store.json
+trust.json
+sessions/
+request-metrics/
+.DS_Store
+._*

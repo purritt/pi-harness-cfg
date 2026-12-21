@@ -1,0 +1,6 @@
+{
+  "interception": {
+    "blockBackgroundCommands": true,
+    "bashTimeoutSeconds": 0
+  }
+}

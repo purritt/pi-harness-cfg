@@ -1,0 +1,15 @@
+{
+  "name": "pi-extensions",
+  "private": true,
+  "dependencies": {
+    "@bacnh85/pi-plan": "0.16.7",
+    "@henryqw/pi-add-dir": "3.5.0",
+    "@mjakl/pi-processes": "3.0.0",
+    "@narumitw/pi-usage": "0.72.0",
+    "pi-background-bash": "1.1.0",
+    "pi-quiet-tool-calls": "0.2.1",
+    "pi-subagents": "0.91.0",
+    "pi-web-search": "1.7.0",
+    "pi-working-status": "0.1.0"
+  }
+}

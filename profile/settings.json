@@ -1,0 +1,37 @@
+{
+  "defaultProvider": "openai-codex",
+  "defaultModel": "gpt-6.3-astra",
+  "defaultThinkingLevel": "high",
+  "steeringMode": "all",
+  "packages": [
+    {
+      "source": "./packages/pocock-skills-1.3.2",
+      "extensions": [],
+      "themes": [],
+      "prompts": []
+    },
+    "npm:@bacnh85/pi-plan@0.16.7",
+    "npm:@henryqw/pi-add-dir@3.5.0",
+    "npm:@mjakl/pi-processes@3.0.0",
+    "npm:@narumitw/pi-usage@0.72.0",
+    {
+      "source": "npm:pi-background-bash@1.1.0",
+      "skills": [],
+      "prompts": [],
+      "themes": []
+    },
+    "npm:pi-quiet-tool-calls@0.2.1",
+    {
+      "source": "npm:pi-subagents@0.91.0",
+      "skills": [],
+      "prompts": [],
+      "themes": []
+    },
+    "npm:pi-web-search@1.7.0",
+    "npm:pi-working-status@0.1.0"
+  ],
+  "subagents": {
+    "defaultThinking": "high",
+    "defaultInheritGlobalContext": true
+  }
+}
