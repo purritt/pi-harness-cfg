@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+"""Run the stock Backlog browser independently of Pi. Started by WSL as the user."""
+import fcntl
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+HOME = Path.home()
+ROOT = HOME / 'git_proj'
+STATE = HOME / '.local/state'
+CLI = HOME / '.local/bin/backlog'
+SCRIPT = Path(__file__).resolve()
+SYNC = SCRIPT.with_name('backlog-workspace.py')
+
+
+def stamp(path):
+    try:
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns
+    except FileNotFoundError:
+        return None
+
+
+def projects():
+    # Watch Git's registrations, not every file in every checkout.
+    return (stamp(ROOT / 'backlog.config.yml'), stamp(SYNC),
+            {p.name: stamp(p / '.git/worktrees') for p in ROOT.iterdir()
+             if not p.is_symlink() and (p / '.git').is_dir()})
+
+
+def stop(browser):
+    if browser and browser.poll() is None:
+        browser.terminate()
+        try:
+            browser.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            os.killpg(browser.pid, signal.SIGKILL)
+            browser.wait()
+
+
+def serve():
+    version = stamp(SCRIPT)
+    previous = package = browser = None
+    rescan = 0
+    try:
+        while True:
+            try:
+                current = projects()
+                if previous != current or time.monotonic() >= rescan:
+                    subprocess.run([sys.executable, SYNC, '--sync'], cwd=ROOT, timeout=90, check=True)
+                    previous = current
+                    rescan = time.monotonic() + 300
+            except (OSError, subprocess.SubprocessError) as error:
+                print(f'Sync: {error}', file=sys.stderr, flush=True)
+            if SCRIPT.is_file() and stamp(SCRIPT) != version:
+                break
+            try:
+                installed = stamp(CLI)
+                ready = installed and (ROOT / 'backlog.config.yml').is_file()
+                if ready and (not browser or browser.poll() is not None or installed != package):
+                    stop(browser)
+                    browser = subprocess.Popen([CLI, 'browser', '--host', '127.0.0.1', '--port',
+                                                '6420', '--no-open'], cwd=ROOT, start_new_session=True)
+                    package = installed
+            except OSError as error:
+                print(f'Browser: {error}', file=sys.stderr, flush=True)
+            time.sleep(10)
+    finally:
+        stop(browser)
+
+
+if __name__ == '__main__':
+    if os.getuid() == 0:
+        sys.exit('Run as your Linux user, not root')
+    os.umask(0o077)
+    paths = [f'{HOME}/.local/bin', '/usr/local/bin', '/usr/bin', '/bin', *os.get_exec_path()]
+    os.environ['PATH'] = os.pathsep.join(dict.fromkeys(paths))
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / 'backlog-wsl.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(0)
+        with open(os.devnull) as null, (STATE / 'backlog-wsl.log').open('a') as log:
+            os.dup2(null.fileno(), 0)
+            os.dup2(log.fileno(), 1)
+            os.dup2(log.fileno(), 2)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        serve()
+    # The profile installer replaced this service. Load its new version.
+    os.execv(SCRIPT, [str(SCRIPT)])
