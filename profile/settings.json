@@ -13,7 +13,7 @@
     "npm:@bacnh85/pi-plan@0.16.7",
     "npm:@henryqw/pi-add-dir@3.5.0",
     "npm:@mjakl/pi-processes@3.0.0",
-    "npm:@narumitw/pi-usage@0.72.0",
+    "npm:@narumitw/pi-usage@0.73.0",
     {
       "source": "npm:pi-background-bash@1.1.0",
       "skills": [],
@@ -27,7 +27,7 @@
       "prompts": [],
       "themes": []
     },
-    "npm:pi-web-search@1.7.0",
+    "npm:pi-web-search@2.0.0",
     "npm:pi-working-status@0.1.0"
   ],
   "subagents": {

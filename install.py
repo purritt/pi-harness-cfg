@@ -89,7 +89,7 @@ def install():
         local = HOME / ".local"
         backlog = local / "bin/backlog"
         if not backlog.is_file():
-            subprocess.run(NPM + ["install", "-g", "--prefix", str(local), "backlog.md@2.0.4"], check=True)
+            subprocess.run(NPM + ["install", "-g", "--prefix", str(local), "backlog.md@2.0.6"], check=True)
         subprocess.run([backlog, "--version"], check=True)
         targets = [p.relative_to(PROFILE) for p in sorted(PROFILE.rglob("*"))
                    if p.is_file() and p.name != "settings.json"]
