@@ -15,11 +15,14 @@ const [before] = extensions[0].handlers.get('session_before_compact');
 
 function fixture(provider = 'openai-codex') {
   const calls = [];
+  const contexts = [];
   const ctx = {
     model: { id: 'test', provider, reasoning: true }, thinkingLevel: 'max',
-    modelRegistry: { streamSimple(_model, _context, options) {
+    modelRegistry: { streamSimple(_model, context, options) {
+      contexts.push(context);
       calls.push(options);
-      return { result: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: 'summary' }] }) };
+      const result = Promise.resolve({ stopReason: 'stop', content: [{ type: 'text', text: 'summary' }] });
+      return { result: () => result };
     } },
     hasUI: true, ui: { notify() {} },
   };
@@ -31,7 +34,7 @@ function fixture(provider = 'openai-codex') {
       fileOps: { read: new Set(), written: new Set(), edited: new Set() },
     },
   };
-  return { ctx, event, calls };
+  return { ctx, event, calls, contexts };
 }
 
 for (const reason of ['manual', 'threshold', 'overflow']) {
@@ -48,6 +51,52 @@ for (const reason of ['manual', 'threshold', 'overflow']) {
     assert.equal(calls[0].signal, event.signal);
   });
 }
+
+test('a long update targets a shorter checkpoint without truncating input or capping output', async () => {
+  const { ctx, event, calls, contexts } = fixture();
+  event.customInstructions = 'Keep the outstanding migration';
+  event.preparation.previousSummary = 'old checkpoint '.repeat(8000) + 'last open issue';
+  event.preparation.messagesToSummarize[0].content = 'new decision';
+  await before(event, ctx);
+  const [system, user] = contexts[0].messages;
+  assert.equal(system.role, 'system');
+  assert.match(JSON.stringify(system), /8,000/);
+  assert.match(JSON.stringify(system), /exceed the target/);
+  const prompt = user.content[0].text;
+  assert.ok(prompt.includes(event.preparation.previousSummary));
+  assert.ok(prompt.includes(event.customInstructions));
+  assert.ok(prompt.includes('new decision'));
+  assert.equal(calls[0].maxTokens, undefined);
+});
+
+test('a split turn gets a separate soft target after the history summary', async () => {
+  const { ctx, event, contexts } = fixture();
+  event.preparation.isSplitTurn = true;
+  event.preparation.turnPrefixMessages = [{ role: 'user', content: 'next', timestamp: 2 }];
+  const { compaction } = await before(event, ctx);
+  assert.ok(compaction.summary.includes('Turn Context'));
+  assert.equal(contexts.length, 2);
+  assert.match(JSON.stringify(contexts[0].messages[0]), /8,000/);
+  assert.match(JSON.stringify(contexts[1].messages[0]), /2,000/);
+});
+
+test('no partial checkpoint if the second part of a split turn is unusable', async () => {
+  for (const [stopReason, text] of [['length', 'partial'], ['aborted', 'partial'], ['stop', '  ']]) {
+    const { ctx, event } = fixture();
+    event.preparation.isSplitTurn = true;
+    event.preparation.turnPrefixMessages = [{ role: 'user', content: 'next', timestamp: 2 }];
+    let count = 0;
+    ctx.modelRegistry.streamSimple = () => {
+      const first = ++count === 1;
+      const result = Promise.resolve({ stopReason: first ? 'stop' : stopReason,
+        content: [{ type: 'text', text: first ? 'valid history summary' : text }] });
+      return { result: () => result };
+    };
+    const response = await before(event, ctx);
+    assert.equal(count, 2);
+    assert.deepEqual(response, { cancel: true });
+  }
+});
 
 test('a later compact keeps file lists from the previous summary', async () => {
   const { ctx, event } = fixture();
