@@ -26,6 +26,7 @@ export default function (pi: ExtensionAPI) {
         sessionId,
         extensions: [
           { id: 'request-metrics', path: join(agentDir, 'extensions/request-metrics.ts') },
+          { id: 'summary-thinking', path: join(agentDir, 'extensions/summary-thinking.ts') },
         ],
         requireForAllRunners: true,
       });
