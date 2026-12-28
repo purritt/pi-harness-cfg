@@ -58,6 +58,9 @@ def settings():
     extra = [p for p in old.get("packages", []) if key(p) not in managed]
     new["packages"] += extra
     new["subagents"] = {**old.get("subagents", {}), **new["subagents"]}
+    retry = old.get("retry", {})
+    provider = {**retry.get("provider", {}), **new["retry"]["provider"]}
+    new["retry"] = {**retry, **new["retry"], "provider": provider}
     overrides = dict(old.get("modelThinkingLevels", {}))
     if "openai-codex/gpt-6.3-astra" in overrides:
         overrides["openai-codex/gpt-6.3-astra"] = "high"

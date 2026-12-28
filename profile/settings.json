@@ -3,6 +3,11 @@
   "defaultModel": "gpt-6.3-astra",
   "defaultThinkingLevel": "high",
   "steeringMode": "all",
+  "retry": {
+    "provider": {
+      "timeoutMs": 40000
+    }
+  },
   "packages": [
     {
       "source": "./packages/pocock-skills-1.3.2",
