@@ -1,12 +1,15 @@
 // Run with node --test tests/compaction.test.mjs against the installed Pi npm CLI.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 
 const cli = pathToFileURL(realpathSync(execFileSync('which', ['pi'], { encoding: 'utf8' }).trim()));
 const { loadExtensions } = await import(new URL('../core/extensions/loader.js', cli));
+const { SessionManager } = await import(new URL('../core/session-manager.js', cli));
 const path = fileURLToPath(new URL('../profile/extensions/summary-thinking.ts', import.meta.url));
 const { extensions, errors, runtime } = await loadExtensions([path], process.cwd());
 assert.deepEqual(errors, []);
@@ -98,13 +101,87 @@ test('no partial checkpoint if the second part of a split turn is unusable', asy
   }
 });
 
-test('a later compact keeps file lists from the previous summary', async () => {
-  const { ctx, event } = fixture();
-  event.preparation.previousSummary = 'previous';
-  const details = { readFiles: ['read.md'], modifiedFiles: ['changed.md'] };
-  event.branchEntries.push({ type: 'compaction', fromHook: true, summary: 'previous', details });
+test('file history stays on disk, not in the next prompt or the visible summary', async t => {
+  const { ctx, event, contexts } = fixture();
+  const previous = 'Keep decision A\n\n<read-files>\nold.md\nread.md\n</read-files>\n\n<modified-files>\nchanged.md\n</modified-files>';
+  event.preparation.previousSummary = previous;
+  const details = { readFiles: ['old.md', 'read.md'], modifiedFiles: ['changed.md'] };
+  event.branchEntries.push({ type: 'compaction', fromHook: true, summary: previous, details });
+  event.preparation.fileOps.read.add('changed.md');
+  event.preparation.fileOps.edited.add('read.md');
   const { compaction } = await before(event, ctx);
-  assert.deepEqual(compaction.details, details);
+  const prompt = contexts[0].messages[1].content[0].text;
+  assert.ok(prompt.includes('Keep decision A'));
+  assert.ok(!prompt.includes('old.md'));
+  assert.equal(compaction.summary, 'summary\n\n<read-files>\nchanged.md\n</read-files>\n\n<modified-files>\nread.md\n</modified-files>');
+  assert.deepEqual(compaction.details.readFiles, ['old.md']);
+  assert.deepEqual(compaction.details.modifiedFiles, ['changed.md', 'read.md']);
+  assert.equal(event.preparation.previousSummary, previous);
+  assert.deepEqual([...event.preparation.fileOps.read], ['changed.md']);
+
+  const directory = mkdtempSync(join(tmpdir(), 'pi-compact-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const session = SessionManager.create(directory, directory);
+  const keep = session.appendMessage({ role: 'user', content: 'recent', timestamp: 1 });
+  session.appendCompaction(compaction.summary, keep, compaction.tokensBefore, compaction.details, true);
+  const reopened = SessionManager.open(session.getSessionFile());
+  const messages = reopened.buildSessionProjection().messages;
+  assert.ok(!JSON.stringify(messages).includes('old.md'));
+  assert.equal(messages.at(-1).content, 'recent');
+  const next = fixture();
+  next.event.branchEntries = reopened.getBranch();
+  next.event.preparation.previousSummary = next.event.branchEntries.at(-1).summary;
+  const result = await before(next.event, next.ctx);
+  assert.ok(!next.contexts[0].messages[1].content[0].text.includes('changed.md'));
+  assert.equal(result.compaction.summary, 'summary');
+  assert.deepEqual(result.compaction.details.modifiedFiles, ['changed.md', 'read.md']);
+  assert.deepEqual(result.compaction.details.readFiles, ['old.md']);
+});
+
+test('native migration keeps repeated operations and nested calls, including a split prefix', async () => {
+  const { ctx, event } = fixture();
+  const previous = 'history\n\n<read-files>\nold\nrepeat\n</read-files>';
+  event.branchEntries.push({ type: 'compaction', summary: previous, details: { readFiles: ['old', 'repeat'] } });
+  Object.assign(event.preparation, {
+    previousSummary: previous, isSplitTurn: true, messagesToSummarize: [],
+    turnPrefixMessages: [
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'a', name: 'read', arguments: { path: 'repeat' } }] },
+      { role: 'toolResult', content: [], nestedCalls: { calls: [{ name: 'write', arguments: { path: 'nested' } }] } },
+    ],
+    fileOps: { read: new Set(['old', 'repeat']), written: new Set(['nested']), edited: new Set() },
+  });
+  const { compaction } = await before(event, ctx);
+  assert.ok(compaction.summary.startsWith('history\n\n---'));
+  assert.ok(!compaction.summary.includes('old'));
+  assert.match(compaction.summary, /<read-files>\nrepeat\n/);
+  assert.match(compaction.summary, /<modified-files>\nnested\n/);
+  assert.deepEqual(compaction.details.readFiles, ['old', 'repeat']);
+  assert.deepEqual(compaction.details.modifiedFiles, ['nested']);
+});
+
+test('legacy split summaries lose embedded footers only for an exact prior checkpoint', async () => {
+  const { ctx, event, contexts } = fixture();
+  const original = 'Keep A\n\n<read-files>\na.md\n</read-files>';
+  const split = `${original}\n\n---\n\n**Turn Context (split turn):**\n\nKeep B\n\n<read-files>\na.md\nb.md\n</read-files>`;
+  event.branchEntries.push(
+    { type: 'compaction', fromHook: true, summary: original, details: { readFiles: ['a.md'] } },
+    { type: 'compaction', fromHook: true, summary: split, details: { readFiles: ['a.md', 'b.md'] } },
+  );
+  event.preparation.previousSummary = split;
+  const { compaction } = await before(event, ctx);
+  const prompt = contexts[0].messages[1].content[0].text;
+  assert.ok(prompt.includes('Keep A') && prompt.includes('Keep B'));
+  assert.ok(!prompt.includes('<read-files>'));
+  assert.deepEqual(compaction.details.readFiles, ['a.md', 'b.md']);
+});
+
+test('file tags that do not match the saved registry are ordinary text', async () => {
+  const { ctx, event, contexts } = fixture();
+  const summary = 'example\n\n<read-files>\nkeep.md\n</read-files>';
+  event.preparation.previousSummary = summary;
+  event.branchEntries.push({ type: 'compaction', fromHook: true, summary, details: { readFiles: ['other.md'] } });
+  await before(event, ctx);
+  assert.ok(contexts[0].messages[1].content[0].text.includes(summary));
 });
 
 test('unrelated extension metadata does not cancel compaction', async () => {
