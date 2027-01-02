@@ -2,6 +2,7 @@ import {
   compact, SettingsManager, type CompactionEntry, type ExtensionAPI,
   type FileOperations, type SessionBeforeCompactEvent,
 } from '@earendil-works/pi-coding-agent';
+import { registerCompaction } from './lib/background-compaction.ts';
 
 type FileLists = { readFiles: string[]; modifiedFiles: string[] };
 
@@ -80,67 +81,55 @@ function summaryPolicy(hasHistory: boolean) {
 }
 
 export default function (pi: ExtensionAPI) {
-  pi.on('session_before_compact', async (event, ctx) => {
-    const model = ctx.model;
-    if (!model) return;
+  registerCompaction(pi, async (event, ctx) => {
+    const model = ctx.model!;
     const codex = model.provider === 'openai-codex';
-    if (!codex && !model.reasoning) return;
-    if (event.signal.aborted) return { cancel: true };
-
-    try {
-      const settings = SettingsManager.inMemory(pi.getSettings());
-      const provider = settings.getProviderRetrySettings();
-      const timeoutMs = provider.timeoutMs ?? (settings.getHttpIdleTimeoutMs() || 2_147_483_647);
-      const preparation = { ...event.preparation };
-      const history = event.branchEntries.filter(entry => entry.type === 'compaction');
-      const previous = history.pop();
-      let registry: FileLists = { readFiles: [], modifiedFiles: [] };
-      if (previous && previous.summary === preparation.previousSummary) {
-        registry = fileLists(previous.details);
-        preparation.previousSummary = previousText(previous, history);
-        if (!previous.fromHook) preparation.fileOps = currentFileOps(preparation);
-      }
-
-      let hasHistory = false;
-      const compaction = await compact(
-        preparation, model, undefined, undefined, event.customInstructions,
-        event.signal, 'medium',
-        async (target, context, options) => {
-          const messages = context.messages.map((message, index) => {
-            if (index !== 0 || message.role !== 'system') return message;
-            return { ...message, sections: { ...message.sections, checkpointPolicy: summaryPolicy(hasHistory) } };
-          });
-          const stream = ctx.modelRegistry.streamSimple(target, { messages }, {
-            ...provider, timeoutMs, ...options,
-            ...(codex ? { transport: 'sse' } : {}),
-          });
-          // Check each response before Pi merges split turns and appends file lists.
-          // result() returns the same promise to Pi. Leave errors to its retry policy.
-          const response = await stream.result();
-          if (response.stopReason !== 'error' && response.stopReason !== 'length') {
-            if (response.stopReason !== 'stop') throw new Error(`Незавершённая сводка: ${response.stopReason}`);
-            if (!response.content.some(block => block.type === 'text' && block.text.trim())) {
-              throw new Error('Пустая сводка');
-            }
-            hasHistory = true;
-          }
-          return stream;
-        },
-        // Don't automatically repeat a long Codex summary on a dropped SSE connection.
-        undefined, codex ? undefined : settings.getRetrySettings(),
-      );
-      if (event.signal.aborted) return { cancel: true };
-      // Only summary enters the next prompt. Pi persists details in the session JSONL.
-      compaction.details = mergeRegistry(registry, fileLists(compaction.details));
-      return { compaction };
-    } catch (error) {
-      // Throwing from a hook makes Pi start a second compact with the chat settings.
-      if (!event.signal.aborted) {
-        const message = `Ошибка сжатия${codex ? ' через SSE' : ''}: ${error instanceof Error ? error.message : String(error)}`;
-        if (ctx.hasUI) ctx.ui.notify(message, 'error');
-        else console.error(message);
-      }
-      return { cancel: true };
+    event.signal.throwIfAborted();
+    const settings = SettingsManager.inMemory(pi.getSettings());
+    const provider = settings.getProviderRetrySettings();
+    const timeoutMs = provider.timeoutMs ?? (settings.getHttpIdleTimeoutMs() || 2_147_483_647);
+    const preparation = { ...event.preparation };
+    const history = event.branchEntries.filter(entry => entry.type === 'compaction');
+    const previous = history.pop();
+    let registry: FileLists = { readFiles: [], modifiedFiles: [] };
+    if (previous && previous.summary === preparation.previousSummary) {
+      registry = fileLists(previous.details);
+      preparation.previousSummary = previousText(previous, history);
+      if (!previous.fromHook) preparation.fileOps = currentFileOps(preparation);
     }
+
+    let hasHistory = false;
+    const compaction = await compact(
+      preparation, model, undefined, undefined, event.customInstructions,
+      event.signal, 'medium',
+      async (target, context, options) => {
+        event.signal.throwIfAborted();
+        const messages = context.messages.map((message, index) => {
+          if (index !== 0 || message.role !== 'system') return message;
+          return { ...message, sections: { ...message.sections, checkpointPolicy: summaryPolicy(hasHistory) } };
+        });
+        const stream = ctx.modelRegistry.streamSimple(target, { messages }, {
+          ...provider, timeoutMs, ...options,
+          ...(codex ? { transport: 'sse' } : {}),
+        });
+        // Check each response before Pi merges split turns and appends file lists.
+        // result() returns the same promise to Pi. Leave errors to its retry policy.
+        const response = await stream.result();
+        if (response.stopReason !== 'error' && response.stopReason !== 'length') {
+          if (response.stopReason !== 'stop') throw new Error(`Незавершённая сводка: ${response.stopReason}`);
+          if (!response.content.some(block => block.type === 'text' && block.text.trim())) {
+            throw new Error('Пустая сводка');
+          }
+          hasHistory = true;
+        }
+        return stream;
+      },
+      // Don't automatically repeat a long Codex summary on a dropped SSE connection.
+      undefined, codex ? undefined : settings.getRetrySettings(),
+    );
+    event.signal.throwIfAborted();
+    // Only summary enters the next prompt. Pi persists details in the session JSONL.
+    compaction.details = mergeRegistry(registry, fileLists(compaction.details));
+    return compaction;
   });
 }
